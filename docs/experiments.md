@@ -220,6 +220,7 @@ B1은 observer 대신 LSQ 계열의 학습 가능한 step size를 사용하는 L
 | Storage cost | `storage_model_state_bytes`: 실제 state 파일 크기. `storage_estimated_packed_bytes`: packed weight와 FP32 파라미터, scale/zero point의 이론 payload 크기 |
 | Token pruning ratio | `token_pruning_ratio`: LLF 복원 전 최대 patch token 제거 비율(CLS 제외). `final_token_pruning_ratio`: 마지막 block 입력 기준. Cropr off면 둘 다 0 |
 | Latency | `latency_ms_mean/median/p95`: batch 1, 장치에 올린 입력, forward만, warmup 10회 후 100회 측정. `--device cuda` 평가에서는 TensorRT 엔진 시간도 잰다: QAT 실험은 `integer_latency_ms*`(INT8), A1은 `tensorrt_fp32_latency_ms*`(FP32) |
+| Throughput | `integer_throughput_ips`(QAT), `tensorrt_fp32_throughput_ips`(A1): batch별 TensorRT 엔진 images/s의 최대값. batch별 값은 `*_by_batch`. 기본 batch 32이고 `--throughput-batch-sizes`로 바꾸거나 끈다([아래](#throughput-측정)) |
 
 GFLOPs와 Params는 양자화 bit 수만 줄여도 감소하지 않는다. Storage 추정에는 파일 형식/정렬/런타임 overhead가
 포함되지 않으며 실제 저장 크기로 보고하지 않는다. QAT latency의 `latency_backend=fake_quant_fp32`는
@@ -236,6 +237,25 @@ fake quantization 비용까지 포함한 FP32 연산 시간이라 정수 실행 
 CUDA 측정은 전후 synchronize를 수행한다. 장치명, 라이브러리 버전, CPU thread 수도 결과에 저장한다.
 `tokens_per_block`, `tokens_after_pruning`에 실제 관측한 token 수를 저장한다.
 현재 저장 파일과 packed storage 추정에는 학습용 보조 head/aggregation 분기도 포함된다.
+
+## Throughput 측정
+
+평가(학습 마지막의 최종 평가와 `--eval-checkpoint` 평가)는 latency 뒤에 batch별 throughput을 잰다. 구현은 [utils/throughput.py](../utils/throughput.py)다.
+
+```powershell
+python -m A2.inference --eval-checkpoint A2/runs/seed42/best.pt --data-root data --output A2/runs/eval                                   # batch 32 (기본)
+python -m A2.inference --eval-checkpoint A2/runs/seed42/best.pt --data-root data --output A2/runs/eval --throughput-batch-sizes 8 32 128   # 여러 batch
+python -m A2.inference --eval-checkpoint A2/runs/seed42/best.pt --data-root data --output A2/runs/eval --throughput-batch-sizes           # 건너뜀
+```
+
+- `images/s = batch size / 중앙값 GPU forward 시간`. 조건은 latency와 같다(장치에 올린 입력, forward만, AMP/TF32 off, warmup·반복은 `--latency-*`). 영상 한 장을 batch만큼 복제하며, pruning 후 token 수가 고정이라 계산량은 입력 내용과 무관하다.
+- ONNX shape가 고정이라 **batch 크기마다 TensorRT 엔진을 따로 빌드한다.** 엔진 빌드는 실험과 GPU에 따라 수 분~1시간 이상 걸리므로, 기존 batch 1 엔진에 batch 크기마다 시간이 더해진다.
+- 결과: QAT 실험(A2/A4/B1/B2)은 `integer_throughput_{ips,by_batch,note}`, A1은 `tensorrt_fp32_throughput_*`. `*_ips`는 batch별 값의 최대, `*_best_batch`는 그 batch 크기, `*_by_batch`는 `{"batch": images/s}`이고 실패한 batch만 `null`이다. 측정하지 못하면(끔, CPU 평가, TensorRT 없음) 값은 `null`이고 `*_note`에 이유가 남는다.
+- 매 forward마다 GPU를 동기화하는 직렬 실행의 시간이라, 요청이 겹치는 서비스 환경의 처리량보다 낮을 수 있다. `*_ips`는 batch 크기가 다른 실행끼리 비교하지 말고 `*_best_batch`가 같은지 확인한다.
+- 측정이 길어질 수 있어 test 평가 직후 `test_metrics.json`에 test 결과를 먼저 저장한다. 측정이 끝나면 `metrics.json`이 만들어진다.
+- `--throughput-batch-sizes`에 1 미만 값은 시작할 때 거부한다.
+- batch별 `.engine`/`.onnx`는 측정 후 지우고, `output/tensorrt/*_throughput_b<N>.layers.json`은 남긴다.
+- A3 `eval_pruning`과 B3에는 아직 연결하지 않았다. 논문(Cropr, A100, AMP) 수치와 직접 비교하지 않는다.
 
 ## 검증
 
