@@ -119,7 +119,8 @@ def test_shared_training_defaults_match_b2():
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA GPU required")
 def test_cuda_224_training_step_and_metrics(tmp_path):
-    args = settings(tmp_path / "cuda", "--image-size", "224", "--cropr-pruning-rate", "8", "--device", "cuda")
+    args = settings(tmp_path / "cuda", "--image-size", "224", "--cropr-pruning-rate", "8", "--device", "cuda",
+                    "--throughput-batch-sizes")  # No extra engine build here; utils.throughput has its own tests.
     model = build_model(args).cuda()
     batches = DataLoader(TensorDataset(torch.randn(2, 3, 224, 224), torch.tensor([0, 1])), batch_size=2)
     stats = train_epoch(model, batches, torch.optim.AdamW(model.parameters(), lr=args.lr), args, 0, 1)
