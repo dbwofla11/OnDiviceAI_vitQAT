@@ -3,6 +3,13 @@ import argparse
 import torch
 
 
+def positive_int(text):
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("must be positive")  # Rejected at parse time, not after a long training run.
+    return value
+
+
 def parser(description=None):
     p = argparse.ArgumentParser(description=description)
     p.add_argument("--experiment", help="Optional result label")
@@ -15,4 +22,7 @@ def parser(description=None):
     p.add_argument("--threads", type=int, default=0)
     p.add_argument("--latency-warmup", type=int, default=10)
     p.add_argument("--latency-repeats", type=int, default=100)
+    p.add_argument("--throughput-batch-sizes", type=positive_int, nargs="*", default=[32],
+                   help="Batch sizes of the TensorRT throughput (images/s) measurement, one engine build each "
+                        "(minutes to over an hour); pass none to skip")
     return p

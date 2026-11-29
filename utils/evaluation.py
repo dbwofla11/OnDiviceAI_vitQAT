@@ -15,7 +15,7 @@ def run(args, *, build_model, evaluate_fn, measure_model, report_results, valida
         raise ValueError("Evaluation requires --eval-checkpoint without --resume")
     checkpoint = torch.load(args.eval_checkpoint, map_location="cpu", weights_only=True)
     runtime = {"eval_checkpoint", "resume", "output", "data_root", "download", "device", "workers",
-               "threads", "batch_size", "latency_warmup", "latency_repeats", "experiment"}
+               "threads", "batch_size", "latency_warmup", "latency_repeats", "throughput_batch_sizes", "experiment"}
     for key, value in {**(config_defaults or {}), **checkpoint["config"]}.items():
         if key not in runtime:
             setattr(args, key, value)

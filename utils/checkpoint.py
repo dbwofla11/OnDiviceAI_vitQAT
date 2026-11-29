@@ -22,7 +22,7 @@ def read_checkpoint(path, model, args, split_hash, optimizer=None, *, config_def
     if "best_score" not in checkpoint and "best_acc" in checkpoint:
         checkpoint["best_score"] = checkpoint["best_acc"]
     ignored = {"resume", "eval_checkpoint", "output", "data_root", "download", "device", "workers",
-               "latency_warmup", "latency_repeats", "threads"}
+               "latency_warmup", "latency_repeats", "throughput_batch_sizes", "threads"}
     saved_config = {**(config_defaults or {}), **checkpoint["config"]}
     for key, value in saved_config.items():
         # Retired CLI options in older checkpoints do not affect supported settings.
