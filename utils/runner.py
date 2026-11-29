@@ -52,5 +52,7 @@ def run(args, *, build_model, optimizer_factory, train_epoch_fn, evaluate_fn, me
     selected = output / "best.pt"
     checkpoint = read_checkpoint(selected, model, args, manifest["sha256"], config_defaults=checkpoint_defaults, restore_model=restore_model)
     test = evaluate_fn(model, loader_factory(test_data, args), args.device)
+    # Measurement (engine builds) can take hours; keep the test result if it is interrupted.
+    (output / "test_metrics.json").write_text(json.dumps(test), encoding="utf-8")
     metrics = measure_model(model, args)
     return report_results(model, args, test, checkpoint, selected, manifest, output, metrics)

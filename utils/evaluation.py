@@ -37,5 +37,7 @@ def run(args, *, build_model, evaluate_fn, measure_model, report_results, valida
     (output / "config.json").write_text(json.dumps(vars(args), indent=2), encoding="utf-8")
     (output / "split.json").write_text(json.dumps(manifest), encoding="utf-8")
     test = evaluate_fn(model, loader_factory(test_data, args), args.device)
+    # Measurement (engine builds) can take hours; keep the test result if it is interrupted.
+    (output / "test_metrics.json").write_text(json.dumps(test), encoding="utf-8")
     metrics = measure_model(model, args)
     return report_results(model, args, test, checkpoint, Path(args.eval_checkpoint), manifest, output, metrics)
