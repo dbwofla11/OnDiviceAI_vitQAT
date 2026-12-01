@@ -7,10 +7,12 @@ import torchvision
 from utils.results import save_results
 from utils.metrics import measure_latency, measure_vit
 from utils.tensorrt import deployment_latency
+from utils.throughput import deployment_throughput
 from .cropr_adapter import Cropr, CrossAttention
 from .integer import BACKEND, to_integer, unsupported_reason
 from .modules import collapsed_quantizer_channels, quantized_modules, quantizers
 from .quantizers import ActivationQuantizer
+from .tensorrt_int8 import convert_for_tensorrt
 
 
 def quantization_summary(model):
@@ -73,7 +75,6 @@ def integer_latency(model, args):
     integer.py run the model. Accuracy and the other fields still come from the fake-quant model.
     """
     if str(args.device).startswith("cuda"):
-        from .tensorrt_int8 import convert_for_tensorrt
         return deployment_latency(model, device=args.device, image_size=args.image_size, warmup=args.latency_warmup,
                                   repeats=args.latency_repeats, output=args.output,
                                   int8_export=lambda: convert_for_tensorrt(model), name="b1_int8")
@@ -117,6 +118,7 @@ def measure_model(model, args):
                    latency_backend="fake_quant_fp32",
                    collapsed_quantizer_channels=collapsed_quantizer_channels(model))
     metrics.update(integer_latency(model, args))
+    metrics.update(deployment_throughput(model, args, int8_export=lambda: convert_for_tensorrt(model), name="b1_int8"))
     initialization = ("init_checkpoint" if getattr(args, "init_checkpoint", None)
                       else "timm_pretrained" if getattr(args, "pretrained", False) else "scratch")
     metrics.update(model=args.model, mode='linear_qat', use_cropr=args.use_cropr, cls_pruning=None,

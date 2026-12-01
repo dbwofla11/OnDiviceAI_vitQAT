@@ -118,3 +118,26 @@ def test_integer_latency_uses_the_shared_tensorrt_measurement(inputs, monkeypatc
     assert dense["integer_latency_ms"] == 4.0
     assert dense["integer_latency_layers_file"] == str(output / "tensorrt" / "dense.layers.json")
     assert all((output / "tensorrt" / f"{name}.layers.json").is_file() for name in ("dense", "pruned"))
+
+
+def test_throughput_is_measured_in_the_temporary_directory_and_compared_per_batch(inputs, monkeypatch):
+    """The output stays empty until the documents are written, so engines go to the temporary directory."""
+    from pathlib import Path
+    from A3 import eval_pruning
+
+    args, model, manifest, bundle, options = inputs
+    seen = []
+
+    def fake_deployment_throughput(evaluated, measured_args, *, int8_export=None, name="engine"):
+        seen.append((name, measured_args.throughput_batch_sizes, measured_args.output, callable(int8_export)))
+        ips = {"dense": 1000.0, "pruned": 2500.0}[name]
+        return dict(integer_throughput_ips=ips, integer_throughput_best_batch=32,
+                    integer_throughput_by_batch={"8": ips / 2, "32": ips})
+
+    monkeypatch.setattr(eval_pruning, "deployment_throughput", fake_deployment_throughput)
+    options.throughput_batch_sizes = [8, 32]
+    result = run(options, model_factory=small_fixture_model)
+    assert [call[0] for call in seen] == ["dense", "pruned"] and all(call[1] == [8, 32] and call[3] for call in seen)
+    assert all("a3_tensorrt_" in call[2] and call[2] != options.output for call in seen)
+    assert result["integer_throughput_speedup_by_batch"] == {"8": 2.5, "32": 2.5}
+    assert json.loads((Path(options.output) / "pruned_metrics.json").read_text())["integer_throughput_ips"] == 2500.0

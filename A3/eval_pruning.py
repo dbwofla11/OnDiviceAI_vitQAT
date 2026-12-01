@@ -1,6 +1,7 @@
 """Paired dense / inference-Cropr evaluation using inherited training settings."""
 import argparse
 import csv
+import functools
 import hashlib
 import json
 import platform
@@ -15,7 +16,9 @@ import torchvision
 from utils.augment import AUGMENT_DEFAULTS
 from utils.data import loader, make_food101_data as make_data
 from utils.int8 import convert_affine_qat
+from utils.cli import positive_int
 from utils.tensorrt import deployment_latency
+from utils.throughput import deployment_throughput
 from .pruning import attach_pruning, PruningConfig
 from .metrics import measure_vit
 from .model import build_model, restore_model
@@ -45,6 +48,8 @@ def parser():
     p.add_argument("--eval-batch-size", type=int, help="Optional, applies equally to both conditions")
     p.add_argument("--latency-warmup", type=int, default=10)
     p.add_argument("--latency-repeats", type=int, default=100)
+    p.add_argument("--throughput-batch-sizes", type=positive_int, nargs="*", default=[32],
+                   help="Batch sizes of the TensorRT throughput measurement of both conditions; pass none to skip")
     p.add_argument("--pruning-schedule", choices=["cropr-r16-first17-llf"],
                    default="cropr-r16-first17-llf")
     return p
@@ -75,6 +80,7 @@ def inherited_args(checkpoint, options):
     if options.threads is not None:
         args.threads = options.threads
     args.latency_warmup, args.latency_repeats = options.latency_warmup, options.latency_repeats
+    args.throughput_batch_sizes = options.throughput_batch_sizes
     if (args.batch_size < 1 or args.workers < 0 or args.threads < 0
             or options.latency_warmup < 0 or options.latency_repeats < 1
             or (options.eval_batch_size is not None and options.eval_batch_size < 1)):
@@ -144,10 +150,13 @@ def run(options, *, model_factory=build_model, data_factory=make_data):
         measured = measure_vit(evaluated_model, args.image_size, args.device,
                                args.latency_warmup, args.latency_repeats, sample=sample)
         # Fake quantization runs FP32 kernels; the INT8 engine times the same grids on integer kernels.
+        export = functools.cache(lambda net=evaluated_model: convert_affine_qat(net))  # Shared by both timings.
         measured.update(deployment_latency(
             evaluated_model, device=args.device, image_size=args.image_size, warmup=args.latency_warmup,
-            repeats=args.latency_repeats, output=engines.name, sample=sample, name=condition,
-            int8_export=lambda net=evaluated_model: convert_affine_qat(net)))
+            repeats=args.latency_repeats, output=engines.name, sample=sample, name=condition, int8_export=export))
+        # Engines go to the temporary directory too: the output must stay empty until the documents are written.
+        measured.update(deployment_throughput(evaluated_model, argparse.Namespace(**{**vars(args), "output": engines.name}),
+                                              int8_export=export, name=condition))
         if measured.get("integer_latency_layers_file"):  # Copied to the output after the documents below.
             measured["integer_latency_layers_file"] = str(output / "tensorrt" / f"{condition}.layers.json")
         results[condition] = dict(common, **measured, top1_acc=test["top1_acc"],
@@ -164,10 +173,14 @@ def run(options, *, model_factory=build_model, data_factory=make_data):
         integer_speedup = dense["integer_latency_ms"] / reduced["integer_latency_ms"]
     else:
         integer_speedup = None
+    # Pruned over dense images/s at each batch size both conditions measured.
+    dense_ips, reduced_ips = dense.get("integer_throughput_by_batch") or {}, reduced.get("integer_throughput_by_batch") or {}
+    throughput_speedup = {size: reduced_ips[size] / ips for size, ips in dense_ips.items() if ips and reduced_ips.get(size)}
     comparison = dict(checkpoint_sha256=backbone_hash, split_hash=manifest["sha256"],
                       top1_loss_pp=dense["top1_acc"] - reduced["top1_acc"],
                       latency_speedup=dense["latency_ms_median"] / reduced["latency_ms_median"],
                       integer_latency_speedup=integer_speedup,
+                      integer_throughput_speedup_by_batch=throughput_speedup,
                       gflops_ratio=reduced["gflops"] / dense["gflops"],
                       backbone_state_unchanged=True)
     # Guard against replacing inputs or outputs created while evaluation was running.

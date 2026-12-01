@@ -1,10 +1,14 @@
 """B3 measurement policy and experiment metadata."""
+import functools
 import platform
 import timm
 import torch
 import torchvision
 from utils.results import save_results
 from utils.metrics import measure_vit
+from utils.tensorrt import deployment_latency
+from utils.throughput import deployment_throughput
+from .int8 import convert_for_tensorrt, fp32_export
 from .quantization import storage_metrics
 from .cropr_adapter import Cropr, CrossAttention
 
@@ -22,6 +26,14 @@ def measure_model(model, args):
                    storage_estimate_note="Estimated packed parameter payload including FP32 auxiliary weights and quantization metadata",
                    integer_latency_ms=None)
     metrics.update(storage_metrics(model))
+    # Fake quantization runs FP32 kernels; TensorRT times an INT8 engine of the PTQ grids, or an FP32 engine.
+    if args.mode == "ptq":
+        timing, target = dict(int8_export=functools.cache(lambda: convert_for_tensorrt(model)), name="int8"), model
+    else:
+        timing, target = dict(name="b3_fp32"), fp32_export(model)
+    metrics.update(deployment_latency(target, device=args.device, image_size=args.image_size, warmup=args.latency_warmup,
+                                      repeats=args.latency_repeats, output=args.output, **timing))
+    metrics.update(deployment_throughput(target, args, **timing))
     auxiliary = 0
     for module in model.modules():
         if isinstance(module, Cropr) and hasattr(module, "head"):

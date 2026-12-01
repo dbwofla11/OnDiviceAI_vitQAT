@@ -1,4 +1,5 @@
 """A4 measurement policy and experiment metadata."""
+import functools
 import platform
 import timm
 import torch
@@ -7,6 +8,7 @@ from utils.results import save_results
 from utils.int8 import convert_affine_qat
 from utils.metrics import measure_vit
 from utils.tensorrt import deployment_latency
+from utils.throughput import deployment_throughput
 from .quantization import storage_metrics
 from .pruning import AttentionRouter
 
@@ -25,9 +27,13 @@ def measure_model(model, args):
                    integer_latency_ms=None)
     metrics.update(storage_metrics(model))
     # Fake quantization runs FP32 kernels; the INT8 engine measures the same grids on integer kernels.
+    @functools.cache  # Latency and throughput time the same converted copy.
+    def export():
+        return convert_affine_qat(model)
+
     metrics.update(deployment_latency(model, device=args.device, image_size=args.image_size, warmup=args.latency_warmup,
-                                      repeats=args.latency_repeats, output=args.output,
-                                      int8_export=lambda: convert_affine_qat(model), name="int8"))
+                                      repeats=args.latency_repeats, output=args.output, int8_export=export, name="int8"))
+    metrics.update(deployment_throughput(model, args, int8_export=export, name="int8"))
     metrics["router_params"] = sum(p.numel() for m in model.modules() if isinstance(m, AttentionRouter) for p in m.parameters())
     metrics.update(model=args.model, mode='qat', use_cropr=False, cls_pruning='train_and_inference',
                    cls_pruning_rate=args.cls_pruning_rate,
